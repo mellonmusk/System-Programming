@@ -40,6 +40,9 @@ size_t bitmap_scan_and_flip (struct bitmap *, size_t start, size_t cnt, bool);
 /* File input and output. */
 size_t bitmap_file_size (const struct bitmap *);
 
+/* Expanding the given bitmap to the size */
+struct bitmap *bitmap_expand(struct bitmap *bitmap, int size);
+
 /* Debugging. */
 void bitmap_dump (const struct bitmap *);
 

@@ -300,6 +300,14 @@ hash_int (int i)
   return hash_bytes (&i, sizeof i);
 }
 
+/* Returns a hash of integer I. */
+unsigned
+hash_int_2 (int i) 
+{
+  return (unsigned)i * 2654435761u;
+}
+
+
 /* Returns the bucket in H that E belongs in. */
 static struct list *
 find_bucket (struct hash *h, struct hash_elem *e) 

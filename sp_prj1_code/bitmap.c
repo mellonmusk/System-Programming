@@ -335,6 +335,35 @@ bitmap_file_size (const struct bitmap *b)
   return byte_cnt (b->bit_cnt);
 }
 
+/* Expand the given bitmap to the size(backward expansion),
+   returns the pointer of expanded bitmap if suceed, NULL if fail.
+*/
+struct bitmap *
+bitmap_expand(struct bitmap *bitmap, int size){
+  if (bitmap == NULL || size <= 0)
+    return NULL;
+
+  size_t old_size = bitmap_size(bitmap);
+  size_t new_size = old_size + size;
+
+  /* 새로운 bitmap 생성 */
+  struct bitmap *new_bitmap = bitmap_create(new_size);
+  if (new_bitmap == NULL)
+    return NULL;
+
+  /* 기존 bit 값 복사 */
+  for (size_t i = 0; i < old_size; i++) {
+    if (bitmap_test(bitmap, i))
+      bitmap_mark(new_bitmap, i);
+  }
+
+  /* 기존 bitmap 제거 */
+  bitmap_destroy(bitmap);
+
+  return new_bitmap;
+}
+
+
 /* Debugging. */
 
 /* Dumps the contents of B to the console as hexadecimal. */

@@ -1,5 +1,6 @@
 #include "list.h"
 #include <assert.h>	
+#include <stdlib.h>
 #define ASSERT(CONDITION) assert(CONDITION)	
 
 /* Our doubly linked lists have two header elements: the "head"
@@ -155,7 +156,7 @@ list_head (struct list *list)
   return &list->head;
 }
 
-/* Return's LIST's tail. */
+/* Returns LIST's tail. */
 struct list_elem *
 list_tail (struct list *list) 
 {
@@ -178,7 +179,7 @@ list_insert (struct list_elem *before, struct list_elem *elem)
   before->prev = elem;
 }
 
-/* Removes elements FIRST though LAST (exclusive) from their
+/* Removes elements FIRST through LAST (exclusive) from their
    current list, then inserts them just before BEFORE, which may
    be either an interior element or a tail. */
 void
@@ -321,7 +322,7 @@ list_empty (struct list *list)
   return list_begin (list) == list_end (list);
 }
 
-/* Swaps the `struct list_elem *'s that A and B point to. */
+/* Swaps the `struct list_elem *`s that A and B point to. */
 static void
 swap (struct list_elem **a, struct list_elem **b) 
 {
@@ -530,4 +531,58 @@ list_min (struct list *list, list_less_func *less, void *aux)
           min = e; 
     }
   return min;
+}
+
+/* Swap two list elements in parameters. Pointer of two list 
+elements that will be swapped are passed through parameters.*/
+void list_swap(struct list_elem *a, struct list_elem *b){
+ if(a==b) return;
+ struct list_elem *a_prev=a->prev;
+ struct list_elem *a_next=a->next;
+ struct list_elem *b_prev=b->prev;
+ struct list_elem *b_next=b->next;
+ 
+ // a->b
+ if(a->next==b){
+  a->prev=b;
+  a->next=b_next;
+  b->prev=a_prev;
+  b->next=a;
+  a_prev->next=b;
+  b_next->prev=a;
+ } 
+ // b->a
+ else if(b->next==a){
+  list_swap(b,a);
+ }
+ else{
+  a->prev=b_prev;
+  a->next=b_next;
+  a_prev->next=b;
+  a_next->prev=b;
+
+  b->prev=a_prev;
+  b->next=a_next;
+  b_prev->next=a;
+  b_next->prev=a;
+ }
+}
+
+/* Shuffle elements of LIST in the parameter. Pointer of list 
+that will be shuffled is passed through parameters. */
+void list_shuffle(struct list* list){
+  ASSERT (!list_empty(list));
+  int size=list_size(list);
+
+  for(int i=0;i<size;i++){
+    struct list_elem *a=list_begin(list);
+    struct list_elem *b=list_begin(list);
+    for(int j=0;j<i;j++){
+      a=list_next(a);
+    }
+    for(int j=0;j<rand()%size;j++){
+      b=list_next(b);
+    }
+    list_swap(a,b);
+  }
 }
