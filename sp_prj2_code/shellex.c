@@ -7,6 +7,8 @@
 void eval(char *cmdline);
 int parseline(char *buf, char **argv);
 int builtin_command(char **argv); 
+int contains_pipe(char *cmdline);
+void eval_pipe(char *cmdline);
 
 int main() 
 {
@@ -40,9 +42,15 @@ void eval(char *cmdline)
     
     strcpy(buf, cmdline);
     bg = parseline(buf, argv); 
+
     if (argv[0] == NULL)  
 	    return;   /* Ignore empty lines */
-
+    
+    if (contains_pipe(cmdline)) {
+        eval_pipe(cmdline);
+        return;
+    }
+    
     if (!builtin_command(argv)) { //quit -> exit(0), & -> ignore, other -> run
         if((pid = Fork()) == 0) { // child
             if (execvp(argv[0], argv) < 0) {	//ex) /bin/ls ls -al &
@@ -56,7 +64,7 @@ void eval(char *cmdline)
 	    int status;
         Waitpid(pid, &status, 0);
 	}
-	else//when there is backgrount process!
+	else//when there is background process!
 	    printf("%d %s", pid, cmdline);
     }
     return;
@@ -85,6 +93,63 @@ int builtin_command(char **argv)
     if (!strcmp(argv[0], "&"))    /* Ignore singleton & */
 	return 1;
     return 0;                     /* Not a builtin command */
+}
+
+/* pipe */
+int contains_pipe(char *cmdline){
+    return (strchr(cmdline, '|') != NULL);
+}
+
+void eval_pipe(char *cmdline) {
+    char buf[MAXLINE];
+    char *pipe_pos;
+    int fd[2];
+    pid_t pid1, pid2;
+
+    strcpy(buf, cmdline);
+    
+    pipe_pos = strchr(buf, '|');
+    *pipe_pos = '\0';
+    char *left = buf;
+    char *right = pipe_pos+1;
+    
+    char *cmd1[MAXARGS];
+    char *cmd2[MAXARGS];
+    parseline(left, cmd1);
+    parseline(right, cmd2);
+
+    if(pipe(fd) < 0) {
+        perror("pipe error");
+        return;
+    }
+
+    if ((pid1 = Fork()) == 0) {
+        // child 1 (cmd1)
+        dup2(fd[1], STDOUT_FILENO);
+        close(fd[0]);
+        close(fd[1]);
+        if(execvp(cmd1[0], cmd1) < 0) {
+            printf("%s : Command not found\n", cmd1[0]);
+            exit(0);
+        }
+    }
+
+    if ((pid2 = Fork()) == 0) {
+        // child 2 (cmd2)
+        dup2(fd[0], STDIN_FILENO);
+        close(fd[0]);
+        close(fd[1]);
+        if(execvp(cmd2[0], cmd2) < 0) {
+            printf("%s : Command not found\n", cmd2[0]);
+            exit(0);
+        }
+    }
+
+    close(fd[0]);
+    close(fd[1]);
+
+    waitpid(pid1, NULL, 0);
+    waitpid(pid2, NULL, 0);
 }
 /* $end eval */
 
