@@ -100,56 +100,77 @@ int contains_pipe(char *cmdline){
     return (strchr(cmdline, '|') != NULL);
 }
 
-void eval_pipe(char *cmdline) {
+void eval_pipe(char *cmdline)
+{
+    char *cmds[MAXARGS];   // list of commands
+    int num_cmds = 0;
+
     char buf[MAXLINE];
-    char *pipe_pos;
-    int fd[2];
-    pid_t pid1, pid2;
-
     strcpy(buf, cmdline);
-    
-    pipe_pos = strchr(buf, '|');
-    *pipe_pos = '\0';
-    char *left = buf;
-    char *right = pipe_pos+1;
-    
-    char *cmd1[MAXARGS];
-    char *cmd2[MAXARGS];
-    parseline(left, cmd1);
-    parseline(right, cmd2);
 
-    if(pipe(fd) < 0) {
-        perror("pipe error");
-        return;
+    // Split by '|'
+    char *token = strtok(buf, "|");
+    while (token != NULL) {
+        cmds[num_cmds++] = token;
+        token = strtok(NULL, "|");
     }
 
-    if ((pid1 = Fork()) == 0) {
-        // child 1 (cmd1)
-        dup2(fd[1], STDOUT_FILENO);
-        close(fd[0]);
-        close(fd[1]);
-        if(execvp(cmd1[0], cmd1) < 0) {
-            printf("%s : Command not found\n", cmd1[0]);
-            exit(0);
+    int i;
+    int in_fd = 0; // initially stdin
+    int fd[2];
+    pid_t pid;
+
+    for (i = 0; i < num_cmds; i++) {
+        char *argv[MAXARGS];
+
+        // Parse each command
+        parseline(cmds[i], argv);
+
+        // Create pipe (except last command)
+        if (i < num_cmds - 1) {
+            if (pipe(fd) < 0) {
+                perror("pipe error");
+                return;
+            }
+        }
+
+        // Fork process
+        if ((pid = Fork()) == 0) {
+            // child
+
+            // input from previous pipe
+            if (in_fd != 0) {
+                dup2(in_fd, STDIN_FILENO);
+                close(in_fd);
+            }
+
+            // output to next pipe
+            if (i < num_cmds - 1) {
+                dup2(fd[1], STDOUT_FILENO);
+                close(fd[0]);
+                close(fd[1]);
+            }
+
+            if (execvp(argv[0], argv) < 0) {
+                printf("%s: Command not found.\n", argv[0]);
+                exit(0);
+            }
+        }
+
+        // Parent process
+        if (in_fd != 0)
+            close(in_fd);
+
+        if (i < num_cmds - 1) {
+            close(fd[1]);      // parent doesn't write
+            in_fd = fd[0];     // next command reads from here
         }
     }
 
-    if ((pid2 = Fork()) == 0) {
-        // child 2 (cmd2)
-        dup2(fd[0], STDIN_FILENO);
-        close(fd[0]);
-        close(fd[1]);
-        if(execvp(cmd2[0], cmd2) < 0) {
-            printf("%s : Command not found\n", cmd2[0]);
-            exit(0);
-        }
+    // Wait for all children
+    for (i = 0; i < num_cmds; i++) {
+        wait(NULL);
     }
-
-    close(fd[0]);
-    close(fd[1]);
-
-    waitpid(pid1, NULL, 0);
-    waitpid(pid2, NULL, 0);
 }
 /* $end eval */
 
