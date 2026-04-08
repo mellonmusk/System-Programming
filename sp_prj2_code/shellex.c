@@ -15,10 +15,14 @@ int main()
     while (1) {
 	/* Read */
 	printf("> ");                   
-	fgets(cmdline, MAXLINE, stdin); 
-	if (feof(stdin))
-	    exit(0);
-
+    if (fgets(cmdline, MAXLINE, stdin) == NULL) {
+        if (feof(stdin)) {
+            exit(0);  // Ctrl+D
+        } else {
+            perror("fgets error");
+            continue;
+        }
+    }
 	/* Evaluate */
 	eval(cmdline);
     } 
@@ -37,16 +41,20 @@ void eval(char *cmdline)
     strcpy(buf, cmdline);
     bg = parseline(buf, argv); 
     if (argv[0] == NULL)  
-	return;   /* Ignore empty lines */
+	    return;   /* Ignore empty lines */
+
     if (!builtin_command(argv)) { //quit -> exit(0), & -> ignore, other -> run
-        if (execve(argv[0], argv, environ) < 0) {	//ex) /bin/ls ls -al &
-            printf("%s: Command not found.\n", argv[0]);
-            exit(0);
+        if((pid = Fork()) == 0) { // child
+            if (execvp(argv[0], argv) < 0) {	//ex) /bin/ls ls -al &
+                printf("%s: Command not found.\n", argv[0]);
+                exit(0);
+            }
         }
 
 	/* Parent waits for foreground job to terminate */
 	if (!bg){ 
 	    int status;
+        Waitpid(pid, &status, 0);
 	}
 	else//when there is backgrount process!
 	    printf("%d %s", pid, cmdline);
@@ -59,6 +67,21 @@ int builtin_command(char **argv)
 {
     if (!strcmp(argv[0], "quit")) /* quit command */
 	exit(0);  
+
+    if (!strcmp(argv[0], "exit")) /* exit command */
+	exit(0);
+
+    if (!strcmp(argv[0], "cd")) { /* cd command */
+        if(argv[1] == NULL) {
+            fprintf(stderr, "cd: missing argument\n");
+        } else {
+            if (chdir(argv[1]) < 0) {
+                perror("cd error");
+            }
+        }
+        return 1;
+    }
+    
     if (!strcmp(argv[0], "&"))    /* Ignore singleton & */
 	return 1;
     return 0;                     /* Not a builtin command */
