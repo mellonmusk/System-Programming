@@ -59,13 +59,13 @@ void eval(char *cmdline)
             }
         }
 
-	/* Parent waits for foreground job to terminate */
-	if (!bg){ 
-	    int status;
-        Waitpid(pid, &status, 0);
-	}
-	else//when there is background process!
-	    printf("%d %s", pid, cmdline);
+        /* Parent waits for foreground job to terminate */
+        if (!bg){ 
+            int status;
+            Waitpid(pid, &status, 0);
+        }
+        else//when there is background process!
+            printf("%d %s", pid, cmdline);
     }
     return;
 }
@@ -91,7 +91,7 @@ int builtin_command(char **argv)
     }
     
     if (!strcmp(argv[0], "&"))    /* Ignore singleton & */
-	return 1;
+    	return 1;
     return 0;                     /* Not a builtin command */
 }
 
@@ -175,34 +175,83 @@ void eval_pipe(char *cmdline)
 /* $end eval */
 
 /* $begin parseline */
+int tokenize(char *buf, char **argv) {
+    int argc = 0;
+    char *p = buf;
+
+    // Replace trailing newline with space (if present)
+    size_t len = strlen(buf);
+    if (len > 0 && buf[len-1] == '\n')
+        buf[len-1] = ' ';
+
+    while (*p) {
+        while(*p && isspace(*p)) 
+            p++;
+        if(*p == '\0') break;
+
+        if(*p == '|') {
+            argv[argc++] = "|";
+            p++;
+            continue;
+        } 
+        
+        if (*p == '&') {
+            argv[argc++] = "&";
+            p++;
+            continue;
+        }
+        
+        if(*p == '"' || *p == '\'') {
+            char quote = *p;
+            p++; // skip opening quote
+            argv[argc++] = p;
+            while(*p && *p != quote) p++;
+            if (*p) {
+                *p = '\0';
+                p++;
+            }
+            continue;
+        }
+
+        argv[argc++] = p;
+        while (*p && !isspace(*p) && *p != '|' && *p != '&') {
+            p++;
+        }
+
+        /* Terminate the token */
+        char delim = *p;
+        *p = '\0';
+
+        /* If we stopped on an operator, add it as a separate token (using literal) */
+        if (delim == '|' || delim == '&') {
+            argv[argc++] = (delim == '&' ? "&" : "|");
+            p++;                        /* Move past the operator */
+        } else if (isspace(delim)) {
+            p++;                        /* Skip the space we just nulled */
+        }
+    }
+    argv[argc] = NULL;
+    return argc;
+}
 /* parseline - Parse the command line and build the argv array */
 int parseline(char *buf, char **argv) 
 {
-    char *delim;         /* Points to first space delimiter */
+    // char *delim;         /* Points to first space delimiter */
     int argc;            /* Number of args */
     int bg;              /* Background job? */
-
-    buf[strlen(buf)-1] = ' ';  /* Replace trailing '\n' with space */
-    while (*buf && (*buf == ' ')) /* Ignore leading spaces */
-	buf++;
-
-    /* Build the argv list */
-    argc = 0;
-    while ((delim = strchr(buf, ' '))) {
-	argv[argc++] = buf;
-	*delim = '\0';
-	buf = delim + 1;
-	while (*buf && (*buf == ' ')) /* Ignore spaces */
-            buf++;
-    }
-    argv[argc] = NULL;
     
+    argc = tokenize(buf, argv);
+
     if (argc == 0)  /* Ignore blank line */
-	return 1;
+	    return 1;
 
     /* Should the job run in the background? */
     if ((bg = (*argv[argc-1] == '&')) != 0)
-	argv[--argc] = NULL;
+	    argv[--argc] = NULL;
+
+    // for (int k = 0; argv[k] != NULL; k++) {
+    //     printf("argv[%d] = [%s]\n", k, argv[k]);
+    // }
 
     return bg;
 }
