@@ -1,6 +1,7 @@
 /* $begin shellmain */
 #include "csapp.h"
 #include <errno.h>
+#include <unistd.h>
 #define MAXARGS   128
 #define MAXJOBS 128
 #define MAXPIDS_PER_JOB 64
@@ -637,7 +638,7 @@ void sigchld_handler (int sig) {
 void sigint_handler (int sig) {
     if (fg_pgid > 0) { // forground job exists
         kill(-fg_pgid, SIGINT); // entire pipeline
-        write(STDOUT_FILENO, "\n", 1);
+        (void) write(STDOUT_FILENO, "\n", 1);
     }
 }
 
@@ -646,6 +647,6 @@ void sigint_handler (int sig) {
 void sigtstp_handler (int sig) {
     if (fg_pgid > 0){
         kill(-fg_pgid, SIGTSTP);
-        write(STDOUT_FILENO, "\n", 1);
+        (void) write(STDOUT_FILENO, "\n", 1);
     }
 }
