@@ -26,6 +26,7 @@ typedef struct {
 job_t jobs[MAXJOBS]; // job list
 int nextjid = 1; // next jid to assign
 volatile pid_t fg_pgid = 0; // pgid of current foreground job
+pid_t shell_pgid;          // shell 자신의 process group id (terminal control 반환용)
 
 /* Function prototypes */
 void eval(char *cmdline);
@@ -66,6 +67,7 @@ int main()
     // Ignore SIGTTOU so that tcsetpgrp() calls inside builtins (fg)
     // don't inadvertently suspend the shell itself.
     Signal(SIGTTOU, SIG_IGN);
+    shell_pgid = tcgetpgrp(STDIN_FILENO);   // shell의 원래 터미널 group 저장
 
     while (1) {
 	/* Read */
@@ -131,6 +133,7 @@ void eval(char *cmdline)
         pid_t pids[1] = { pid };
         add_job(pid, FG, cmdline, pids, 1);
         fg_pgid = pid;
+        tcsetpgrp(STDIN_FILENO, pid);   // 터미널 제어권 child에게 넘김
         waitfg(pid, &prev); // waitfg unblocks SIGCHLD
     } 
     else {
@@ -150,6 +153,7 @@ void waitfg(pid_t pgid, sigset_t *prev_mask)
     while (fg_pgid == pgid)
         sigsuspend(prev_mask);            /* atomically unblock & sleep */
     sigprocmask(SIG_SETMASK, prev_mask, NULL);
+    tcsetpgrp(STDIN_FILENO, shell_pgid);   // 터미널 제어권 child에게 넘김
 }
 
 /* If first arg is a builtin command, run it and return true */
@@ -207,6 +211,7 @@ int builtin_command(char **argv)
         fg_pgid  = pgid;
         // Send SIGCONT in case the job was stopped
         kill(-pgid, SIGCONT);
+        tcsetpgrp(STDIN_FILENO, pgid);   // 터미널 제어권 child에게 넘김
         waitfg(pgid, &prev); // blocks until job exits or stops 
         return 1;
     }
@@ -247,6 +252,15 @@ int builtin_command(char **argv)
             return 1;
         }
         /* Send SIGTERM to the entire process group */
+        // wake up stopped job so that it can receive SIGTERM
+        job_t *j = find_job_pgid(pgid);
+        if (!j) {
+            fprintf(stderr, "kill: no such job\n");
+            return 1;
+        }
+        if (j->state == ST) {
+            kill(-pgid, SIGCONT);
+        }
         if (kill(-pgid, SIGTERM) < 0)
             perror("kill");
         return 1;
@@ -372,6 +386,7 @@ void eval_pipe(char *cmdline, int bg)
     if (!bg) {
         add_job(first_pgid, FG, cmdline, child_pids, num_children);
         fg_pgid = first_pgid;
+        tcsetpgrp(STDIN_FILENO, first_pgid);   // 터미널 제어권 child에게 넘김
         waitfg(first_pgid, &prev);
     } 
     else {
@@ -638,7 +653,8 @@ void sigchld_handler (int sig) {
 void sigint_handler (int sig) {
     if (fg_pgid > 0) { // forground job exists
         kill(-fg_pgid, SIGINT); // entire pipeline
-        (void) write(STDOUT_FILENO, "\n", 1);
+        ssize_t n = write(STDOUT_FILENO, "\n", 1);
+        (void)n;
     }
 }
 
@@ -647,6 +663,7 @@ void sigint_handler (int sig) {
 void sigtstp_handler (int sig) {
     if (fg_pgid > 0){
         kill(-fg_pgid, SIGTSTP);
-        (void) write(STDOUT_FILENO, "\n", 1);
+        ssize_t n = write(STDOUT_FILENO, "\n", 1);
+        (void)n;
     }
 }
