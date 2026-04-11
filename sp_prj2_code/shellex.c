@@ -54,6 +54,8 @@ void sigchld_handler(int sig);
 void sigint_handler(int sig);
 void sigtstp_handler(int sig);
 
+job_t *find_most_recent_job(int allowed_states);
+
 int main() 
 {
     char cmdline[MAXLINE]; /* Command line */
@@ -185,14 +187,22 @@ int builtin_command(char **argv)
 
     /* fg <job> command */
     if (!strcmp(argv[0], "fg")) {
+        pid_t pgid;
         if (argv[1] == NULL) {
-            fprintf(stderr, "fg: argument required (%%jid or pid)\n");
-            return 1;
-        }
-        pid_t pgid = parse_job_arg(argv[1]); // skip %
-        if (pgid < 0) {
-            fprintf(stderr, "fg: no such job\n");
-            return 1;
+            /* 인자 없으면 가장 최근 Stopped 또는 BG job 선택 */
+            job_t *j = find_most_recent_job(ST | BG);
+            if (!j) {
+                fprintf(stderr, "fg: no current job\n");
+                return 1;
+            }
+            pgid = j->pgid;
+        } 
+        else {
+            pgid = parse_job_arg(argv[1]); // skip %
+            if (pgid < 0) {
+                fprintf(stderr, "fg: no such job\n");
+                return 1;
+            }
         }
         job_t *j = find_job_pgid(pgid);
         if (!j) {
@@ -218,14 +228,21 @@ int builtin_command(char **argv)
 
     /* bg <job> command */
     if (!strcmp(argv[0], "bg")) {
+        pid_t pgid;
         if (argv[1] == NULL) {
-            fprintf(stderr, "bg: argument required (%%jid or pid)\n");
-            return 1;
-        }
-        pid_t pgid = parse_job_arg(argv[1]);
-        if (pgid < 0) {
-            fprintf(stderr, "bg: no such job\n");
-            return 1;
+            /* 인자 없으면 가장 최근 Stopped job만 선택 */
+            job_t *j = find_most_recent_job(ST);
+            if (!j) {
+                fprintf(stderr, "bg: no current job\n");
+                return 1;
+            }
+            pgid = j->pgid;
+        } else {
+            pgid = parse_job_arg(argv[1]);
+            if (pgid < 0) {
+                fprintf(stderr, "bg: no such job\n");
+                return 1;
+            }
         }
         job_t *j = find_job_pgid(pgid);
         if (!j) {
@@ -580,6 +597,20 @@ pid_t parse_job_arg(char *arg)
         // kill() can still send a signal (the job may have just finished).
         return j ? j->pgid : pgid;
     }
+}
+
+/* 가장 최근 job (jid가 가장 큰 job)을 찾는다 */
+job_t *find_most_recent_job(int allowed_states)
+{
+    job_t *most_recent = NULL;
+    for (int i = 0; i < MAXJOBS; i++) {
+        if (jobs[i].state == UNDEF) continue;
+        if ((jobs[i].state & allowed_states) != 0) {
+            if (most_recent == NULL || jobs[i].jid > most_recent->jid)
+                most_recent = &jobs[i];
+        }
+    }
+    return most_recent;
 }
 
 // print all non-FG jobs (BG and ST)
