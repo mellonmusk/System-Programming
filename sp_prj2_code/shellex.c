@@ -108,20 +108,47 @@ void eval(char *cmdline)
     
     if (builtin_command(argv)) return;
      
+    // In parent process, block SIGCHLD before fork so the handler cannot 
+    // run between Fork() and add_job(), which would leave a zombie untracked.
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &mask, &prev);
+
     if((pid = Fork()) == 0) { // child
+        sigprocmask(SIG_SETMASK, &prev, NULL); // restore signals
+        setpgid(0, 0); // own process group
         if (execvp(argv[0], argv) < 0) {	//ex) /bin/ls ls -al &
             printf("%s: Command not found.\n", argv[0]);
             exit(0);
         }
     }
-
+    // Parent calls setpgid() here because if parent was scheduled prior to child,
+    // child might receive SIGINT before calling setpgid() inside the child
+    setpgid(pid, pid);
     /* Parent waits for foreground job to terminate */
-    if (!bg){ 
-        int status;
-        Waitpid(pid, &status, 0);
+    if (!bg) {
+        pid_t pids[1] = { pid };
+        add_job(pid, FG, cmdline, pids, 1);
+        fg_pgid = pid;
+        waitfg(pid, &prev); // waitfg unblocks SIGCHLD
+    } 
+    else {
+        pid_t pids[1] = { pid };
+        add_job(pid, BG, cmdline, pids, 1);
+        sigprocmask(SIG_SETMASK, &prev, NULL);
+        job_t *j = find_job_pgid(pid);
+        printf("[%d] %d %s", j ? j->jid : 0, (int)pid, cmdline);
+        fflush(stdout);
     }
-    else//when there is background process!
-        printf("%d %s", pid, cmdline);
+}
+
+// sleep until the foreground job (pgid) finishes or stops
+// called with SIGCHLD blocked
+void waitfg(pid_t pgid, sigset_t *prev_mask)
+{
+    while (fg_pgid == pgid)
+        sigsuspend(prev_mask);            /* atomically unblock & sleep */
+    sigprocmask(SIG_SETMASK, prev_mask, NULL);
 }
 
 /* If first arg is a builtin command, run it and return true */
@@ -136,16 +163,94 @@ int builtin_command(char **argv)
     if (!strcmp(argv[0], "cd")) { /* cd command */
         if(argv[1] == NULL) {
             fprintf(stderr, "cd: missing argument\n");
-        } else {
-            if (chdir(argv[1]) < 0) {
+        } else if (chdir(argv[1]) < 0) {
                 perror("cd error");
-            }
         }
         return 1;
     }
     
     if (!strcmp(argv[0], "&"))    /* Ignore singleton & */
     	return 1;
+
+    /* jobs command */
+    if (!strcmp(argv[0], "jobs")) {
+        list_jobs();
+        return 1;
+    }
+
+    /* fg <job> command */
+    if (!strcmp(argv[0], "fg")) {
+        if (argv[1] == NULL) {
+            fprintf(stderr, "fg: argument required (%%jid or pid)\n");
+            return 1;
+        }
+        pid_t pgid = parse_job_arg(argv[1]);
+        if (pgid < 0) {
+            fprintf(stderr, "fg: no such job\n");
+            return 1;
+        }
+        job_t *j = find_job_pgid(pgid);
+        if (!j) {
+            fprintf(stderr, "fg: no such job\n");
+            return 1;
+        }
+
+        // Block SIGCHLD before updating state and fg_pgid to avoid
+        // a race where the job finishes before waitfg() sleeps.
+        sigset_t mask, prev;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGCHLD);
+        sigprocmask(SIG_BLOCK, &mask, &prev);
+
+        j->state = FG;
+        fg_pgid  = pgid;
+        // Send SIGCONT in case the job was stopped
+        kill(-pgid, SIGCONT);
+        waitfg(pgid, &prev); // blocks until job exits or stops 
+        return 1;
+    }
+
+    /* bg <job> command */
+    if (!strcmp(argv[0], "bg")) {
+        if (argv[1] == NULL) {
+            fprintf(stderr, "bg: argument required (%%jid or pid)\n");
+            return 1;
+        }
+        pid_t pgid = parse_job_arg(argv[1]);
+        if (pgid < 0) {
+            fprintf(stderr, "bg: no such job\n");
+            return 1;
+        }
+        job_t *j = find_job_pgid(pgid);
+        if (!j) {
+            fprintf(stderr, "bg: no such job\n");
+            return 1;
+        }
+
+        j->state = BG;
+        kill(-pgid, SIGCONT);
+        printf("[%d] %d %s", j->jid, (int)pgid, j->cmdline);
+        fflush(stdout);
+        return 1;
+    }
+
+    /* kill <job> command */
+    if (!strcmp(argv[0], "kill")) {
+        if (argv[1] == NULL) {
+            fprintf(stderr, "kill: argument required (%%jid or pid)\n");
+            return 1;
+        }
+        pid_t pgid = parse_job_arg(argv[1]);
+        if (pgid < 0) {
+            fprintf(stderr, "kill: no such job\n");
+            return 1;
+        }
+        /* Send SIGTERM to the entire process group */
+        if (kill(-pgid, SIGTERM) < 0)
+            perror("kill");
+        return 1;
+    }
+    
     return 0;                     /* Not a builtin command */
 }
 
@@ -290,7 +395,6 @@ int tokenize(char *buf, char **argv) {
 /* parseline - Parse the command line and build the argv array */
 int parseline(char *buf, char **argv) 
 {
-    // char *delim;         /* Points to first space delimiter */
     int argc;            /* Number of args */
     int bg;              /* Background job? */
     
@@ -315,6 +419,112 @@ int parseline(char *buf, char **argv)
 /* Job list management */
 void init_jobs (void) {
     memset(jobs, 0, sizeof(jobs));
+}
+
+// insert a new job into the list.
+// Returns the assigned jid, or 0 on failure.
+int add_job(pid_t pgid, int state, const char *cmdline,
+            pid_t *pids, int num_pids)
+{
+    for (int i = 0; i < MAXJOBS; i++) {
+        if (jobs[i].state == UNDEF) {
+            jobs[i].pgid      = pgid;
+            jobs[i].state     = state;
+            jobs[i].jid       = nextjid++;
+            jobs[i].done_pids = 0;
+            jobs[i].num_pids  = (num_pids < MAXPIDS_PER_JOB)
+                                 ? num_pids : MAXPIDS_PER_JOB;
+            for (int k = 0; k < jobs[i].num_pids; k++)
+                jobs[i].pids[k] = pids[k];
+            strncpy(jobs[i].cmdline, cmdline, MAXLINE - 1);
+            jobs[i].cmdline[MAXLINE - 1] = '\0';
+            return jobs[i].jid;
+        }
+    }
+    fprintf(stderr, "add_job: job list full\n");
+    return 0;
+}
+
+// remove job identified by pgid
+int delete_job(pid_t pgid)
+{
+    for (int i = 0; i < MAXJOBS; i++) {
+        if (jobs[i].state != UNDEF && jobs[i].pgid == pgid) {
+            memset(&jobs[i], 0, sizeof(job_t));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// look up job by process group id
+job_t *find_job_pgid(pid_t pgid)
+{
+    for (int i = 0; i < MAXJOBS; i++)
+        if (jobs[i].state != UNDEF && jobs[i].pgid == pgid)
+            return &jobs[i];
+    return NULL;
+}
+
+// look up job by any of its child pids
+// essential for pipeline jobs where pid ≠ pgid for most children
+job_t *find_job_pid(pid_t pid)
+{
+    for (int i = 0; i < MAXJOBS; i++) {
+        if (jobs[i].state == UNDEF) continue;
+        for (int k = 0; k < jobs[i].num_pids; k++)
+            if (jobs[i].pids[k] == pid)
+                return &jobs[i];
+    }
+    return NULL;
+}
+
+// look up job by job-id
+job_t *find_job_jid(int jid)
+{
+    for (int i = 0; i < MAXJOBS; i++)
+        if (jobs[i].state != UNDEF && jobs[i].jid == jid)
+            return &jobs[i];
+    return NULL;
+}
+
+/*
+ * parse_job_arg
+ *
+ * Parses the argument to fg/bg/kill:
+ *   %N  → look up jid N, return its pgid
+ *   N   → treat as pgid directly (or search by pgid)
+ * Returns pgid on success, -1 if not found.
+ */
+pid_t parse_job_arg(char *arg)
+{
+    if (arg == NULL) return -1;
+
+    if (arg[0] == '%') {
+        int jid = atoi(arg + 1);
+        if (jid <= 0) return -1;
+        job_t *j = find_job_jid(jid);
+        return j ? j->pgid : -1;
+    } else {
+        pid_t pgid = (pid_t)atoi(arg);
+        if (pgid <= 0) return -1;
+        job_t *j = find_job_pgid(pgid);
+        // If the pgid isn't found in our list, return it anyway so
+        // kill() can still send a signal (the job may have just finished).
+        return j ? j->pgid : pgid;
+    }
+}
+
+// print all non-FG jobs (BG and ST)
+void list_jobs(void)
+{
+    for (int i = 0; i < MAXJOBS; i++) {
+        if (jobs[i].state == UNDEF || jobs[i].state == FG) continue;
+        const char *s = (jobs[i].state == BG) ? "Running" : "Stopped";
+        printf("[%d] %d %s\t\t%s",
+               jobs[i].jid, (int)jobs[i].pgid, s, jobs[i].cmdline);
+    }
+    fflush(stdout);
 }
 
 
