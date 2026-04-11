@@ -32,7 +32,7 @@ int parseline(char *buf, char **argv);
 int tokenize(char *buf, char **argv);
 int builtin_command(char **argv); 
 int contains_pipe(char *cmdline);
-void eval_pipe(char *cmdline);
+void eval_pipe(char *cmdline, int bg);
 
 /* Job list operations */
 void init_jobs(void);
@@ -102,7 +102,7 @@ void eval(char *cmdline)
 	    return;   /* Ignore empty lines */
     
     if (contains_pipe(cmdline)) {
-        eval_pipe(cmdline);
+        eval_pipe(cmdline, bg);
         return;
     }
     
@@ -184,7 +184,7 @@ int builtin_command(char **argv)
             fprintf(stderr, "fg: argument required (%%jid or pid)\n");
             return 1;
         }
-        pid_t pgid = parse_job_arg(argv[1]);
+        pid_t pgid = parse_job_arg(argv[1]); // skip %
         if (pgid < 0) {
             fprintf(stderr, "fg: no such job\n");
             return 1;
@@ -259,13 +259,14 @@ int contains_pipe(char *cmdline){
     return (strchr(cmdline, '|') != NULL);
 }
 
-void eval_pipe(char *cmdline)
+void eval_pipe(char *cmdline, int bg)
 {
     char *cmds[MAXARGS];   // list of commands
     int num_cmds = 0;
 
     char buf[MAXLINE];
-    strcpy(buf, cmdline);
+    strncpy(buf, cmdline, MAXLINE - 1);
+    buf[MAXLINE - 1] = '\0';
 
     // Split by '|'
     char *token = strtok(buf, "|");
@@ -275,9 +276,18 @@ void eval_pipe(char *cmdline)
     }
 
     int i;
-    int in_fd = 0; // initially stdin
+    int in_fd = -1; 
     int fd[2];
     pid_t pid;
+    pid_t first_pgid  = 0;
+    pid_t child_pids[MAXPIDS_PER_JOB];
+    int num_children = 0;
+    sigset_t mask, prev;
+
+    // Block SIGCHLD before any fork
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &mask, &prev);
 
     for (i = 0; i < num_cmds; i++) {
         char *argv[MAXARGS];
@@ -285,10 +295,15 @@ void eval_pipe(char *cmdline)
         // Parse each command
         parseline(cmds[i], argv);
 
+        if (argv[0] == NULL) continue;
+
         // Create pipe (except last command)
         if (i < num_cmds - 1) {
             if (pipe(fd) < 0) {
                 perror("pipe error");
+                if (in_fd >= 0) close(in_fd);
+                if (first_pgid > 0) kill(-first_pgid, SIGKILL); 
+                sigprocmask(SIG_SETMASK, &prev, NULL);
                 return;
             }
         }
@@ -296,9 +311,16 @@ void eval_pipe(char *cmdline)
         // Fork process
         if ((pid = Fork()) == 0) {
             // child
+            sigprocmask(SIG_SETMASK, &prev, NULL);
+
+            /* Put first child in its own group; others join that group */
+            if (i == 0)
+                setpgid(0, 0);
+            else
+                setpgid(0, first_pgid);
 
             // input from previous pipe
-            if (in_fd != 0) {
+            if (in_fd >= 0) {
                 dup2(in_fd, STDIN_FILENO);
                 close(in_fd);
             }
@@ -312,24 +334,53 @@ void eval_pipe(char *cmdline)
 
             if (execvp(argv[0], argv) < 0) {
                 printf("%s: Command not found.\n", argv[0]);
-                exit(0);
+                exit(1);
             }
         }
 
         // Parent process
-        if (in_fd != 0)
+        if (i == 0) {
+            first_pgid = pid;
+            setpgid(pid, pid);          /* race-avoidance mirror */
+        } 
+        else {
+            setpgid(pid, first_pgid);
+        }
+
+        /* Track this child */
+        if (num_children < MAXPIDS_PER_JOB)
+            child_pids[num_children++] = pid;
+
+        if (in_fd >= 0)
             close(in_fd);
 
         if (i < num_cmds - 1) {
             close(fd[1]);      // parent doesn't write
             in_fd = fd[0];     // next command reads from here
         }
+        else {
+            in_fd = -1;
+        }
     }
 
-    // Wait for all children
-    for (i = 0; i < num_cmds; i++) {
-        wait(NULL);
+    if (num_children == 0) {
+        sigprocmask(SIG_SETMASK, &prev, NULL);
+        return;
     }
+
+    if (!bg) {
+        add_job(first_pgid, FG, cmdline, child_pids, num_children);
+        fg_pgid = first_pgid;
+        waitfg(first_pgid, &prev);
+    } 
+    else {
+        add_job(first_pgid, BG, cmdline, child_pids, num_children);
+        sigprocmask(SIG_SETMASK, &prev, NULL);
+        job_t *j = find_job_pgid(first_pgid);
+        printf("[%d] %d %s", j ? j->jid : 0, (int)first_pgid, cmdline);
+        fflush(stdout);
+    }
+    return;
 }
 /* $end eval */
 
