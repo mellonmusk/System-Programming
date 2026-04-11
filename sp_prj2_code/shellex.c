@@ -589,7 +589,7 @@ void sigchld_handler (int sig) {
     while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED)) > 0) {
         job_t *j = find_job_pid(pid); // search job by individual pid
 
-        if(j == NULL) {
+        if (j == NULL) {
             // in case of unexpected child
             errno = saved_errno;
             continue;
@@ -597,9 +597,9 @@ void sigchld_handler (int sig) {
 
         /* stopped by signal (e.g. Ctrl + Z) */
         if (WIFSTOPPED(status)) {
-            if(j->state != ST) {
+            if (j->state != ST) {
                 j->state = ST;
-                if(fg_pgid == j->pgid) 
+                if (fg_pgid == j->pgid) 
                     fg_pgid = 0; // wake up for waitfg()
                 printf("\n[%d]+ Stopped\t\t%s", j->jid, j->cmdline);
                 fflush(stdout);
@@ -608,43 +608,44 @@ void sigchld_handler (int sig) {
             continue;
         }
 
-        /* terminated (normally or by signal) */
-        j -> done_pids++;
-        if(WIFSIGNALED(status)) {
-            // print terminated when ALL the processes in a job is terminated
-            if (j->done_pids == j->num_pids) {
-                if (j->state != FG) { // fg termination is silent
-                    printf("\n[%d]+ Terminated\t\t%s", j->jid, j->cmdline);
-                    fflush(stdout);
-                }
-            }
-        }
+        /* terminated child */
+        j->done_pids++;
+
         // finalize the job when ALL its children have exited
         // remove from job list, print message if needed, update shell status
         if (j->done_pids == j->num_pids) {
-            if (j->state == BG) {
-                printf("\n[%d]+ Done\t\t%s", j->jid, j->cmdline);
+            if (j->state == BG || j->state == ST) {   // BG or previously stopped
+                if (WIFSIGNALED(status)) {
+                    printf("\n[%d]+ Terminated\t\t%s", j->jid, j->cmdline);
+                } else {
+                    printf("\n[%d]+ Done\t\t%s", j->jid, j->cmdline);
+                }
                 fflush(stdout);
             }
+
             if (fg_pgid == j->pgid)
                 fg_pgid = 0;
+
             delete_job(j->pgid);
         }
-
+        errno = saved_errno;
     }
-    errno = saved_errno;
 }
 
 // Ctrl + C
 // Shell receives signal and forwards SIGINT to the foreground process group only
 void sigint_handler (int sig) {
-    if (fg_pgid > 0) // forground job exists
+    if (fg_pgid > 0) { // forground job exists
         kill(-fg_pgid, SIGINT); // entire pipeline
+        write(STDOUT_FILENO, "\n", 1);
+    }
 }
 
 // Ctrl + Z
 // Forward SIGTSTP to the foreground process group only.
 void sigtstp_handler (int sig) {
-    if (fg_pgid > 0)
+    if (fg_pgid > 0){
         kill(-fg_pgid, SIGTSTP);
+        write(STDOUT_FILENO, "\n", 1);
+    }
 }
