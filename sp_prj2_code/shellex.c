@@ -23,7 +23,7 @@ typedef struct {
 
 /* Shared globals */
 job_t jobs[MAXJOBS]; // job list
-int nextjid; // next jid to assign
+int nextjid = 1; // next jid to assign
 volatile pid_t fg_pgid = 0; // pgid of current foreground job
 
 /* Function prototypes */
@@ -68,7 +68,7 @@ int main()
 
     while (1) {
 	/* Read */
-        printf("> ");   
+        printf("CSE4100-SP-P2> ");   
         fflush(stdout);
 
         if (fgets(cmdline, MAXLINE, stdin) == NULL) {
